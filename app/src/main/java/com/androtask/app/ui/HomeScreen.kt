@@ -1,7 +1,6 @@
 package com.androtask.app.ui
 
 import android.text.format.DateUtils
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -51,6 +50,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import com.androtask.app.data.RestoreMode
+import com.androtask.app.data.RestorePlan
 import com.androtask.app.model.Resume
 import kotlinx.coroutines.launch
 
@@ -58,11 +69,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String) -> Unit) {
     val resumes by vm.resumes.collectAsState()
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showNew by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Resume?>(null) }
-    var deleting by remember { mutableStateOf<Resume?>(null) }
     var menu by remember { mutableStateOf(false) }
     var showAiSettings by remember { mutableStateOf(false) }
     var pickAfterSettings by remember { mutableStateOf(false) }
@@ -82,16 +91,33 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
         else { pickAfterSettings = true; showAiSettings = true }
     }
 
+    val loaded by vm.loaded.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    var restorePlan by remember { mutableStateOf<RestorePlan?>(null) }
+    fun notify(message: String) {
+        scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar(message) }
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             val r = vm.exportBackup(uri)
-            Toast.makeText(context, r.fold({ "Backed up $it resume(s)" }, { "Backup failed: ${it.message}" }), Toast.LENGTH_LONG).show()
+            notify(r.fold({ "Backed up ${plural(it, "resume")}, photos included" }, { "Backup failed: ${it.message}" }))
+        }
+    }
+    fun runRestore(plan: RestorePlan, mode: RestoreMode) {
+        scope.launch {
+            val r = vm.restore(plan, mode)
+            notify(r.fold({ "Restored ${plural(it, "resume")}" }, { "Restore failed: ${it.message}" }))
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
-            val r = vm.importBackup(uri)
-            Toast.makeText(context, r.fold({ "Restored $it resume(s)" }, { "Not a valid backup file" }), Toast.LENGTH_LONG).show()
+            vm.planRestore(uri)
+                .onSuccess { plan ->
+                    // Nothing on this phone would be touched: restore straight away.
+                    if (plan.conflicts.isEmpty()) runRestore(plan, RestoreMode.KEEP_BOTH) else restorePlan = plan
+                }
+                .onFailure { notify("That file isn't a Resume Builder backup") }
         }
     }
 
@@ -126,8 +152,11 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
             )
         },
         bottomBar = { Box(Modifier.navigationBarsPadding()) { BannerAd() } },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        if (resumes.isEmpty()) {
+        if (!loaded) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else if (resumes.isEmpty()) {
             EmptyState(Modifier.padding(padding), onImport = startImport)
         } else {
             LazyColumn(
@@ -142,7 +171,14 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
                         onPreview = { onPreview(r.id) },
                         onRename = { renaming = r },
                         onDuplicate = { vm.duplicate(r.id) },
-                        onDelete = { deleting = r },
+                        onDelete = {
+                            val removed = vm.delete(r.id) ?: return@ResumeCard
+                            scope.launch {
+                                snackbar.currentSnackbarData?.dismiss()
+                                val res = snackbar.showSnackbar("Deleted \"${removed.title}\"", "Undo", duration = SnackbarDuration.Long)
+                                if (res == SnackbarResult.ActionPerformed) vm.undoDelete(removed)
+                            }
+                        },
                     )
                 }
             }
@@ -154,8 +190,8 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
         onOpen(vm.create(it))
     }
     renaming?.let { r ->
-        TitleDialog("Rename", r.title, "Save", onDismiss = { renaming = null }) {
-            vm.update(r.copy(title = it.ifBlank { r.title })); renaming = null
+        TitleDialog("Rename", r.title, "Save", allowBlank = false, onDismiss = { renaming = null }) {
+            vm.update(r.copy(title = it)); renaming = null
         }
     }
     if (showAiSettings) AiSettingsDialog(
@@ -169,13 +205,32 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
             onOpenSettings = if (e.kind in setOf(com.androtask.app.ai.AiException.Kind.NO_KEY,
                     com.androtask.app.ai.AiException.Kind.BAD_KEY, com.androtask.app.ai.AiException.Kind.BAD_MODEL)) ({ showAiSettings = true }) else null)
     }
-    deleting?.let { r ->
+    restorePlan?.let { plan ->
+        val names = plan.conflicts.take(3).joinToString(", ") { "\"${it.title}\"" } +
+            if (plan.conflicts.size > 3) " and ${plan.conflicts.size - 3} more" else ""
+        val also = if (plan.newCount > 0) "\n\n${plural(plan.newCount, "other resume")} will be added either way." else ""
         AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete \"${r.title}\"?") },
-            text = { Text("This can't be undone. Tip: use “Back up all resumes” first.") },
-            confirmButton = { TextButton(onClick = { vm.delete(r.id); deleting = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+            onDismissRequest = { restorePlan = null },
+            title = { Text("Restore ${plural(plan.backup.resumes.size, "resume")}?") },
+            text = {
+                Text(
+                    "$names already on this phone may have newer changes than the backup.\n\n" +
+                        "Keep both: adds the backup versions as copies marked \"(restored)\".\n" +
+                        "Replace: overwrites the versions on this phone.$also",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { restorePlan = null; runRestore(plan, RestoreMode.KEEP_BOTH) }) { Text("Keep both") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { restorePlan = null }) { Text("Cancel") }
+                    TextButton(
+                        onClick = { restorePlan = null; runRestore(plan, RestoreMode.REPLACE) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Replace") }
+                }
+            },
         )
     }
 }
@@ -226,8 +281,9 @@ private fun ResumeCard(
                     Text(r.title, style = MaterialTheme.typography.titleMedium)
                     val sub = listOf(r.personal.fullName, r.personal.jobTitle).filter { it.isNotBlank() }.joinToString(" · ")
                     if (sub.isNotBlank()) Text(sub, style = MaterialTheme.typography.bodyMedium)
+                    val age = System.currentTimeMillis() - r.updatedAt
                     Text(
-                        "Edited " + DateUtils.getRelativeTimeSpanString(r.updatedAt),
+                        "Edited " + if (age < DateUtils.MINUTE_IN_MILLIS) "just now" else DateUtils.getRelativeTimeSpanString(r.updatedAt),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -250,15 +306,39 @@ private fun ResumeCard(
 }
 
 @Composable
-fun TitleDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+fun TitleDialog(
+    title: String,
+    initial: String,
+    confirm: String,
+    allowBlank: Boolean = true,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
     var text by remember { mutableStateOf(initial) }
+    val valid = allowBlank || text.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(text, { text = it }, label = { Text("Name, e.g. \"Marketing – 2026\"") }, singleLine = true)
+            OutlinedTextField(
+                text, { text = it.take(60) },
+                label = { Text("Name, e.g. \"Marketing – 2026\"") },
+                singleLine = true,
+                isError = !valid,
+                supportingText = {
+                    when {
+                        !valid -> Text("Enter a name")
+                        text.isBlank() -> Text("Leave empty to use \"My Resume\"")
+                    }
+                },
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (valid) onConfirm(text.trim()) }),
+            )
         },
-        confirmButton = { TextButton(onClick = { onConfirm(text.trim()) }) { Text(confirm) } },
+        confirmButton = { TextButton(onClick = { onConfirm(text.trim()) }, enabled = valid) { Text(confirm) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
+
+/** "1 resume", "3 resumes". */
+fun plural(n: Int, noun: String) = if (n == 1) "1 $noun" else "$n ${noun}s"

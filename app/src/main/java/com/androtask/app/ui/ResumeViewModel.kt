@@ -10,6 +10,8 @@ import com.androtask.app.ai.AiException
 import com.androtask.app.ai.AiSettings
 import com.androtask.app.ai.ResumeAi
 import com.androtask.app.data.ResumeRepository
+import com.androtask.app.data.RestoreMode
+import com.androtask.app.data.RestorePlan
 import com.androtask.app.model.Resume
 import com.androtask.app.pdf.PdfExporter
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +26,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
 
+/** "Jane_Doe_Resume.pdf"; falls back to the title without doubling "Resume" ("My_Resume.pdf"). */
+fun pdfFileName(resume: Resume): String {
+    val base = resume.personal.fullName.ifBlank { resume.title }
+        .replace(Regex("[^A-Za-z0-9 _-]"), "").trim().replace(Regex("\\s+"), "_")
+        .ifBlank { "Resume" }
+    return if (Regex("(^|[_-])(resume|cv)$", RegexOption.IGNORE_CASE).containsMatchIn(base)) "$base.pdf" else "${base}_Resume.pdf"
+}
+
 @OptIn(FlowPreview::class)
 class ResumeViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = ResumeRepository(File(app.filesDir, "resumes"))
@@ -32,13 +42,23 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
     private val _resumes = MutableStateFlow<List<Resume>>(emptyList())
     val resumes: StateFlow<List<Resume>> = _resumes.asStateFlow()
 
+    /** False until resumes have been read from disk, so Home can show "loading" rather than "empty". */
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val photoDir = File(app.filesDir, "photos")
+
     private val pendingSaves = MutableSharedFlow<Resume>(extraBufferCapacity = 64)
 
     /** Ids edited since their last write to disk. */
     private val dirty: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     init {
-        refresh()
+        viewModelScope.launch {
+            _resumes.value = withContext(Dispatchers.IO) { repo.all() }
+            _loaded.value = true
+            withContext(Dispatchers.IO) { deleteOrphanPhotos() }
+        }
         // Autosave: persist the latest edit shortly after typing stops.
         viewModelScope.launch {
             pendingSaves.debounce(400).collect { r ->
@@ -75,6 +95,9 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun update(resume: Resume) {
+        // Nothing changed (e.g. rename dialog saved with the same name): keep "Edited" time as is.
+        val current = resume(resume.id)
+        if (current != null && current == resume.copy(updatedAt = current.updatedAt)) return
         val updated = resume.copy(updatedAt = System.currentTimeMillis())
         _resumes.value = _resumes.value.map { if (it.id == updated.id) updated else it }
         dirty += updated.id
@@ -86,14 +109,22 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { saveIfDirty(id) }
     }
 
-    fun delete(id: String) {
-        val photo = resume(id)?.personal?.photoPath
+    /**
+     * Deletes a resume and returns it so the caller can offer Undo via [undoDelete].
+     * The photo file is kept for now; unused photos are cleaned up on a later launch.
+     */
+    fun delete(id: String): Resume? {
+        val removed = resume(id) ?: return null
         dirty -= id
         _resumes.value = _resumes.value.filterNot { it.id == id }
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.delete(id)
-            deletePhotoIfUnused(photo)
-        }
+        viewModelScope.launch(Dispatchers.IO) { repo.delete(id) }
+        return removed
+    }
+
+    fun undoDelete(resume: Resume) {
+        if (_resumes.value.any { it.id == resume.id }) return
+        _resumes.value = (_resumes.value + resume).sortedByDescending { it.updatedAt }
+        viewModelScope.launch(Dispatchers.IO) { repo.save(resume) }
     }
 
     /** Duplicates share photo files, so only delete one nobody references. */
@@ -108,20 +139,53 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Removes photo files that no saved resume points to (left by older versions or crashes). */
+    private fun deleteOrphanPhotos() {
+        val used = (repo.all() + _resumes.value).mapNotNull { it.personal.photoPath }
+            .map { File(it).canonicalPath }.toSet()
+        // Leave recent files alone: a photo picked moments ago may not be saved to disk yet.
+        val cutoff = System.currentTimeMillis() - 10 * 60_000
+        photoDir.listFiles().orEmpty()
+            .filter { it.canonicalPath !in used && it.lastModified() < cutoff }
+            .forEach { it.delete() }
+    }
+
     suspend fun exportBackup(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             _resumes.value.forEach { repo.save(it) }
-            val text = repo.exportBackup()
+            // Embed each photo so it survives a move to a new phone.
+            val photos = _resumes.value.mapNotNull { r ->
+                val f = r.personal.photoPath?.let(::File)?.takeIf { it.isFile } ?: return@mapNotNull null
+                r.id to android.util.Base64.encodeToString(f.readBytes(), android.util.Base64.NO_WRAP)
+            }.toMap()
+            val text = repo.exportBackup(photos)
             getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
             _resumes.value.size
         }
     }
 
-    suspend fun importBackup(uri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+    /** Reads a backup and reports what restoring it would do, without changing anything. */
+    suspend fun planRestore(uri: Uri): Result<RestorePlan> = withContext(Dispatchers.IO) {
         runCatching {
             val text = getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
-            repo.importBackup(text)
-        }.also { refresh() }
+            saveDirtyNow()
+            repo.planRestore(text)
+        }
+    }
+
+    suspend fun restore(plan: RestorePlan, mode: RestoreMode): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            saveDirtyNow()
+            val result = repo.restore(plan, mode) photoFor@{ resumeId ->
+                val b64 = plan.backup.photos[resumeId] ?: return@photoFor null
+                val out = File(photoDir, "${resumeId}_${System.nanoTime()}.jpg").apply { parentFile?.mkdirs() }
+                out.writeBytes(android.util.Base64.decode(b64, android.util.Base64.DEFAULT))
+                out.absolutePath
+            }
+            result.replacedPhotoPaths.forEach { File(it).delete() }
+            _resumes.value = repo.all()
+            result.restored.size
+        }
     }
 
     /** Copies a picked image into app storage (downscaled) and attaches it to the resume. */
@@ -150,9 +214,7 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Builds the PDF in the cache directory. */
     suspend fun buildPdf(resume: Resume): File = withContext(Dispatchers.Default) {
-        val safe = resume.personal.fullName.ifBlank { resume.title }.replace(Regex("[^A-Za-z0-9 _-]"), "").trim()
-            .replace(' ', '_').ifBlank { "Resume" }
-        val file = File(getApplication<Application>().cacheDir, "exports/${safe}_Resume.pdf")
+        val file = File(getApplication<Application>().cacheDir, "exports/${pdfFileName(resume)}")
         PdfExporter.export(resume, file)
         file
     }
