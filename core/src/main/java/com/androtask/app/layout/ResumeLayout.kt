@@ -297,8 +297,8 @@ private class SidebarTemplate(resume: Resume, m: TextMeasurer, d: Float) : BaseT
             side.ensure(40f)
             heading(side, s.label)
             when (s) {
-                SectionType.SKILLS -> resume.skills.filter { it.name.isNotBlank() }.forEach { levelRow(side, it, white) }
-                SectionType.LANGUAGES -> resume.languages.filter { it.name.isNotBlank() }.forEach { levelRow(side, it, white) }
+                SectionType.SKILLS -> resume.skills.filter { it.name.isNotBlank() }.forEach { levelRow(side, it, white, ::skillLevelLabel) }
+                SectionType.LANGUAGES -> resume.languages.filter { it.name.isNotBlank() }.forEach { levelRow(side, it, white, ::languageLevelLabel) }
                 else -> resume.certifications.filter { it.name.isNotBlank() }.forEach { c ->
                     side.paragraph(c.name, white.copy(bold = true))
                     val meta = listOf(c.issuer, c.date).filter { it.isNotBlank() }.joinToString(" · ")
@@ -317,8 +317,10 @@ private class SidebarTemplate(resume: Resume, m: TextMeasurer, d: Float) : BaseT
         return doc.build()
     }
 
-    private fun levelRow(col: Column, skill: Skill, s: TextStyle) {
-        col.paragraph(skill.name.trim(), s)
+    private fun levelRow(col: Column, skill: Skill, s: TextStyle, label: (Int) -> String) {
+        // The level is also written as text: the dots alone are invisible to ATS parsers and screen readers.
+        val level = label(skill.level)
+        col.paragraph(if (level.isEmpty()) skill.name.trim() else "${skill.name.trim()} ($level)", s)
         if (skill.level in 1..5) {
             col.ensure(8f)
             for (i in 0 until 5) {

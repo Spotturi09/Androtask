@@ -170,8 +170,9 @@ data class Resume(
         var score = 0
         if (personal.fullName.isNotBlank()) score += 10
         if (personal.jobTitle.isNotBlank()) score += 5
-        if (personal.email.isNotBlank()) score += 10
-        if (personal.phone.isNotBlank()) score += 5
+        // Contact details only count when they look valid: a typo here costs interviews.
+        if (Validation.isValidEmail(personal.email)) score += 10
+        if (Validation.isValidPhone(personal.phone)) score += 5
         if (personal.location.isNotBlank()) score += 5
         if (summary.length >= 80) score += 15 else if (summary.isNotBlank()) score += 7
         if (hasContent(SectionType.EXPERIENCE)) score += 20
@@ -182,18 +183,28 @@ data class Resume(
         return score.coerceAtMost(100)
     }
 
-    /** Short checklist of the most useful things still missing. */
+    /**
+     * Checklist of what is wrong or missing, most important first. Every item that
+     * [completeness] scores appears here while it is missing, so a score below 100% always
+     * comes with at least one tip.
+     */
     fun suggestions(): List<String> = buildList {
+        addAll(problems())
         if (personal.fullName.isBlank()) add("Add your full name")
         if (personal.email.isBlank()) add("Add an email address")
         if (personal.phone.isBlank()) add("Add a phone number")
+        if (personal.jobTitle.isBlank()) add("Add the job title you're aiming for")
+        if (personal.location.isBlank()) add("Add your city and country")
         if (summary.isBlank()) add("Write a 2–3 sentence summary")
+        else if (summary.length < 80) add("Expand your summary to 2–3 sentences")
         if (!hasContent(SectionType.EXPERIENCE)) add("Add at least one job, internship or volunteer role")
         else if (experience.none { it.description.lines().count { l -> l.isNotBlank() } >= 2 })
             add("Describe each job with 2+ achievement bullets")
         if (skills.count { it.name.isNotBlank() } < 3) add("List at least 3 skills")
         if (!hasContent(SectionType.EDUCATION)) add("Add your education")
-    }
+        if (!hasContent(SectionType.PROJECTS) && !hasContent(SectionType.CERTIFICATIONS) && !hasContent(SectionType.LANGUAGES))
+            add("Add a project, certificate or language")
+    }.distinct()
 }
 
 /** Lines of a multi-line field, trimmed, with leading bullet characters removed. */
