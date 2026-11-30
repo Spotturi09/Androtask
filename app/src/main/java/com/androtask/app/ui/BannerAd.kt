@@ -1,6 +1,10 @@
 package com.androtask.app.ui
 
+import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -32,7 +36,13 @@ fun BannerAd(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val widthDp = LocalConfiguration.current.screenWidthDp
     val adSize = remember(widthDp) { AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, widthDp) }
-    // Only create the AdView once the SDK has finished initialising (see AdsInit).
+    // Start the SDK only after this screen's first frame is on screen, then create the AdView
+    // once it has finished initialising (see AdsInit).
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        delay(300) // let the first frames settle before the SDK's WebView work starts
+        AdsInit.start(context.applicationContext as Application)
+    }
     val ready by AdsInit.ready.collectAsState()
     Box(modifier.fillMaxWidth().height(adSize.height.dp), contentAlignment = Alignment.Center) {
         if (ready) AndroidView(
