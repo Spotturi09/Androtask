@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -241,7 +242,9 @@ fun EditorScreen(
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding).imePadding(),
+            // consumeWindowInsets: the Scaffold padding already covers the navigation bar, so
+            // imePadding only adds the part of the keyboard above it (no blank gap).
+            Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
             state = listState,
             contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 48.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
