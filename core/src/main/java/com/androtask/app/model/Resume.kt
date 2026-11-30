@@ -159,6 +159,16 @@ data class Resume(
         return copy(sectionOrder = order)
     }
 
+    /** Moves [section] to where [target] is now (drag and drop); the sections between shift over. */
+    fun moveSectionTo(section: SectionType, target: SectionType): Resume {
+        val order = normalizedOrder.toMutableList()
+        val from = order.indexOf(section)
+        val to = order.indexOf(target)
+        if (from < 0 || to < 0 || from == to) return this
+        order.add(to, order.removeAt(from))
+        return copy(sectionOrder = order)
+    }
+
     fun toggleHidden(section: SectionType): Resume =
         copy(hidden = if (section in hidden) hidden - section else hidden + section)
 

@@ -15,6 +15,8 @@ kotlin {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Phone number formatting (see PhoneFormat).
+    implementation("com.googlecode.libphonenumber:libphonenumber:8.13.52")
     testImplementation("junit:junit:4.13.2")
 }
 

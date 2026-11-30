@@ -54,6 +54,12 @@ object Validation {
         return null
     }
 
+    /** Short month names as shown on resumes, January first. */
+    val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+    /** "Mar 2024" for year 2024 and [month] 0..11 — the format [parseMonthYear] reads back. */
+    fun formatMonthYear(year: Int, month: Int): String = "${monthNames[month]} $year"
+
     /** Error for an end date that is before the start date; null when fine or not comparable. */
     fun dateRangeError(start: String, end: String): String? {
         val s = parseMonthYear(start) ?: return null

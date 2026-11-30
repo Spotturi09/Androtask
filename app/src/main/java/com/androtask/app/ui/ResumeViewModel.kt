@@ -188,12 +188,36 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Copies a picked image into app storage (downscaled) and attaches it to the resume. */
-    suspend fun setPhoto(id: String, uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+    /**
+     * Reads a picked image for the crop screen: upright (camera EXIF rotation applied on
+     * Android 9+), at most 2048 px, and in a software bitmap so it can be cropped on a Canvas.
+     */
+    suspend fun decodeForCrop(uri: Uri): Result<Bitmap> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cr = getApplication<Application>().contentResolver
+            val maxSide = 2048f
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(cr, uri)) { d, info, _ ->
+                    val f = maxSide / max(info.size.width, info.size.height)
+                    if (f < 1f) d.setTargetSize((info.size.width * f).toInt(), (info.size.height * f).toInt())
+                    d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                val bytes = cr.openInputStream(uri)!!.use { it.readBytes() }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                    ?: error("Unsupported image")
+            }
+        }
+    }
+
+    /** Saves an already cropped photo into app storage (downscaled) and attaches it to the resume. */
+    suspend fun setPhoto(id: String, src: Bitmap): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val ctx = getApplication<Application>()
-            val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Unsupported image")
             val scale = 600f / max(src.width, src.height)
             val bmp = if (scale < 1f) Bitmap.createScaledBitmap(src, (src.width * scale).toInt(), (src.height * scale).toInt(), true) else src
             // New file name each time so the UI and PDF never show a stale cached image.
