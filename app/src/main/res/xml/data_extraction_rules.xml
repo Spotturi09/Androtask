@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ backup rules. Resumes (files/resumes) and photos (files/photos) go to the user's
+  Google account backup and to device-to-device transfers. The Gemini API key is a secret tied
+  to this install, so it is never copied off the device.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="ai_settings.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="ai_settings.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -48,6 +48,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,8 +69,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -94,7 +97,13 @@ val AccentNames = listOf("Blue", "Teal", "Green", "Purple", "Red", "Orange", "Sl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PreviewScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit) {
+fun PreviewScreen(
+    vm: ResumeViewModel,
+    id: String,
+    onBack: () -> Unit,
+    /** Shown beside the editor on wide screens: no back button. */
+    embedded: Boolean = false,
+) {
     val all by vm.resumes.collectAsState()
     val resume = all.firstOrNull { it.id == id } ?: return
     val context = LocalContext.current
@@ -111,7 +120,17 @@ fun PreviewScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit) {
         if (uri != null && f != null) scope.launch {
             val r = vm.copyTo(f, uri)
             snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(if (r.isSuccess) "PDF saved as ${f.name}" else "Couldn't save the PDF")
+            if (r.isFailure) { snackbar.showSnackbar("Couldn't save the PDF"); return@launch }
+            val res = snackbar.showSnackbar("PDF saved as ${f.name}", actionLabel = "Open", duration = SnackbarDuration.Long)
+            if (res == SnackbarResult.ActionPerformed) {
+                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                try {
+                    context.startActivity(view)
+                } catch (e: android.content.ActivityNotFoundException) {
+                    snackbar.showSnackbar("No app on this phone can open PDFs")
+                }
+            }
         }
     }
     val share = {
@@ -136,7 +155,9 @@ fun PreviewScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Preview") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = {
+                    if (!embedded) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                },
             )
         },
         bottomBar = {
@@ -226,23 +247,42 @@ fun PreviewScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit) {
                     pdf = file
                     busy = false
                 }
+                val pageList = rememberLazyListState()
+                val zoom = rememberZoomState()
                 LazyColumn(
+                    state = pageList,
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxSize().pinchToZoom(zoom, pageList),
                 ) {
                     itemsIndexed(pages) { i, bmp ->
                         Image(
                             bmp.asImageBitmap(),
-                            contentDescription = "Page ${i + 1}",
+                            contentDescription = "Page ${i + 1} of ${pages.size}",
                             modifier = Modifier.fillMaxWidth().aspectRatio(bmp.width.toFloat() / bmp.height).shadow(4.dp),
                         )
                     }
                 }
                 if (busy && pages.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.Center))
+                if (pages.size > 1) {
+                    val current by remember { derivedStateOf { mostVisiblePage(pageList) } }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                    ) {
+                        Text("Page ${current + 1} of ${pages.size}", color = MaterialTheme.colorScheme.inverseOnSurface,
+                            style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                    }
+                }
+                if (zoom.scale > 1.01f) {
+                    TextButton(onClick = { zoom.reset() }, modifier = Modifier.align(Alignment.TopEnd)) { Text("Reset zoom") }
+                }
             }
         }
     }
 
+    // In the side-by-side layout the editor is already on screen, so "Edit resume" just closes the warning.
     pendingExport?.let { action ->
         val issues = buildList {
             if (resume.personal.fullName.isBlank()) add("Add your name: the PDF says \"Your Name\"")
