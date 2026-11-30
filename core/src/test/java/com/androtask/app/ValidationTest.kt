@@ -56,6 +56,11 @@ class ValidationTest {
         assertNull(Validation.dateRangeError("", "2016"))
     }
 
+    @Test fun pickerFormatRoundTrips() {
+        assertEquals("Mar 2024", Validation.formatMonthYear(2024, 2))
+        for (m in 0..11) assertEquals(2024 * 12 + m, Validation.parseMonthYear(Validation.formatMonthYear(2024, m)))
+    }
+
     @Test fun placeholdersAreFound() {
         val r = Resume(summary = "Developer with [X] years. Skilled in [languages] and [X].")
         assertEquals(listOf("[X]", "[languages]"), r.placeholders())

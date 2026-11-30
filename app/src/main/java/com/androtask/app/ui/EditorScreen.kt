@@ -100,14 +100,35 @@ import com.androtask.app.model.Resume
 import com.androtask.app.model.SectionType
 import com.androtask.app.model.Skill
 import com.androtask.app.model.Validation
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import com.androtask.app.layout.languageLevelLabel
 import com.androtask.app.layout.skillLevelLabel
+import com.androtask.app.model.PhoneFormat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableColumn
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 private fun <T> List<T>.replaced(i: Int, item: T) = toMutableList().also { it[i] = item }
 private fun <T> List<T>.removed(i: Int) = toMutableList().also { it.removeAt(i) }
@@ -122,7 +143,15 @@ private fun <T> List<T>.moved(i: Int, delta: Int): List<T> {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview: () -> Unit, onOpenResume: (String) -> Unit) {
+fun EditorScreen(
+    vm: ResumeViewModel,
+    id: String,
+    onBack: () -> Unit,
+    onPreview: () -> Unit,
+    onOpenResume: (String) -> Unit,
+    /** True on wide screens, where a live preview is shown beside the editor. */
+    inlinePreview: Boolean = false,
+) {
     val all by vm.resumes.collectAsState()
     val resume = all.firstOrNull { it.id == id }
     val update: (Resume) -> Unit = { vm.update(it) }
@@ -189,7 +218,7 @@ fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview:
                 title = { Text(resume?.title ?: "Resume", maxLines = 1) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    TextButton(onClick = onPreview) {
+                    if (!inlinePreview) TextButton(onClick = onPreview, modifier = Modifier.testTag("open_preview")) {
                         Icon(Icons.Default.PictureAsPdf, null); Spacer(Modifier.width(6.dp)); Text("Preview")
                     }
                 },
@@ -202,8 +231,18 @@ fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview:
         }
         var expanded by rememberSaveable { mutableStateOf("PERSONAL") }
         val toggle: (String) -> Unit = { key -> expanded = if (expanded == key) "" else key }
+        val listState = rememberLazyListState()
+        val haptic = LocalHapticFeedback.current
+        // Sections are list items keyed by SectionType name; other items (Personal, AI tools) aren't draggable.
+        val reorder = rememberReorderableLazyListState(listState) { from, to ->
+            val a = sectionOf(from.key) ?: return@rememberReorderableLazyListState
+            val b = sectionOf(to.key) ?: return@rememberReorderableLazyListState
+            vm.resume(id)?.let { vm.update(it.moveSectionTo(a, b)) }
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
         LazyColumn(
             Modifier.fillMaxSize().padding(padding).imePadding(),
+            state = listState,
             contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 48.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -225,17 +264,21 @@ fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview:
             val order = resume.normalizedOrder
             items(order, key = { it.name }) { section ->
                 val idx = order.indexOf(section)
-                SectionCard(
-                    title = if (section == SectionType.CUSTOM) resume.customTitle.ifBlank { "Custom section" } else section.label,
-                    expanded = expanded == section.name,
-                    onToggle = { toggle(section.name) },
-                    hidden = section in resume.hidden,
-                    onToggleHidden = { update(resume.toggleHidden(section)) },
-                    onUp = if (idx > 0) ({ update(resume.moveSection(section, -1)) }) else null,
-                    onDown = if (idx < order.lastIndex) ({ update(resume.moveSection(section, 1)) }) else null,
-                ) { SectionEditor(section, resume, update, aiActions, removeWithUndo) }
+                ReorderableItem(reorder, key = section.name) { dragging ->
+                    SectionCard(
+                        title = if (section == SectionType.CUSTOM) resume.customTitle.ifBlank { "Custom section" } else section.label,
+                        expanded = expanded == section.name,
+                        onToggle = { toggle(section.name) },
+                        hidden = section in resume.hidden,
+                        onToggleHidden = { update(resume.toggleHidden(section)) },
+                        handle = Modifier.draggableHandle(),
+                        dragging = dragging,
+                        onUp = if (idx > 0) ({ update(resume.moveSection(section, -1)) }) else null,
+                        onDown = if (idx < order.lastIndex) ({ update(resume.moveSection(section, 1)) }) else null,
+                    ) { SectionEditor(section, resume, update, aiActions, removeWithUndo) }
+                }
             }
-            item {
+            if (!inlinePreview) item {
                 Button(onClick = onPreview, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Icon(Icons.Default.PictureAsPdf, null); Spacer(Modifier.width(8.dp)); Text("Preview & download PDF")
                 }
@@ -304,15 +347,20 @@ private fun SectionCard(
     onToggle: () -> Unit,
     hidden: Boolean = false,
     onToggleHidden: (() -> Unit)? = null,
+    /** Drag handle modifier from the reorderable list; null for sections that can't move. */
+    handle: Modifier? = null,
+    dragging: Boolean = false,
     onUp: (() -> Unit)? = null,
     onDown: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card {
+    Card(elevation = CardDefaults.cardElevation(defaultElevation = if (dragging) 8.dp else 1.dp)) {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().clickable(onClick = onToggle)
+                .padding(start = if (handle != null) 0.dp else 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (handle != null) DragHandle(handle, title, onUp, onDown)
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
@@ -322,11 +370,6 @@ private fun SectionCard(
             if (onToggleHidden != null) IconButton(onClick = onToggleHidden) {
                 Icon(if (hidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                     if (hidden) "Show $title on resume" else "Hide $title from resume")
-            }
-            if (onUp != null || onDown != null) {
-                // Straight arrows for moving, so they can't be mistaken for the expand chevron.
-                IconButton(onClick = { onUp?.invoke() }, enabled = onUp != null) { Icon(Icons.Default.ArrowUpward, "Move $title up") }
-                IconButton(onClick = { onDown?.invoke() }, enabled = onDown != null) { Icon(Icons.Default.ArrowDownward, "Move $title down") }
             }
             Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                 if (expanded) "Collapse $title" else "Expand $title", Modifier.padding(8.dp))
@@ -340,6 +383,55 @@ private fun SectionCard(
     }
 }
 
+/**
+ * A ≡ handle: hold and drag to reorder. Screen readers can't drag, so the handle also offers
+ * "Move up" and "Move down" as accessibility actions.
+ */
+@Composable
+private fun DragHandle(handle: Modifier, label: String, onUp: (() -> Unit)?, onDown: (() -> Unit)?) {
+    Icon(
+        Icons.Default.DragHandle,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = handle.size(48.dp).padding(12.dp).semantics {
+            contentDescription = "Reorder $label"
+            customActions = listOfNotNull(
+                onUp?.let { up -> CustomAccessibilityAction("Move $label up") { up(); true } },
+                onDown?.let { down -> CustomAccessibilityAction("Move $label down") { down(); true } },
+            )
+        },
+    )
+}
+
+private fun sectionOf(key: Any?): SectionType? = (key as? String)?.let { k -> SectionType.entries.firstOrNull { it.name == k } }
+
+/**
+ * Entries of one section (jobs, schools, skills…) that can be reordered by dragging a handle.
+ * [content] gets the entry's index, the entry, and the modifier to put on its drag handle.
+ */
+@Composable
+private fun <T> ReorderList(
+    items: List<T>,
+    keyOf: (T) -> Any,
+    onReorder: (List<T>) -> Unit,
+    content: @Composable (index: Int, item: T, handle: Modifier, dragging: Boolean) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val latest by rememberUpdatedState(items)
+    val save by rememberUpdatedState(onReorder)
+    ReorderableColumn(
+        list = items,
+        onSettle = { from, to -> if (from != to) save(latest.toMutableList().apply { add(to, removeAt(from)) }) },
+        onMove = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { index, item, dragging ->
+        key(keyOf(item)) {
+            content(index, item, Modifier.draggableHandle(), dragging)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Field(
     label: String,
@@ -351,15 +443,25 @@ private fun Field(
     placeholder: String? = null,
     error: String? = null,
     capitalization: KeyboardCapitalization? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    /** Called when the user leaves the field, e.g. to tidy up what they typed. */
+    onFocusLost: (() -> Unit)? = null,
 ) {
     // Template phrases contain [brackets] to fill in; flag any that are left.
     val leftovers = remember(value) { Validation.placeholders(value) }
     val message = error ?: leftovers.takeIf { it.isNotEmpty() }?.let { "Replace ${it.distinct().take(3).joinToString(", ")}" }
+    // The list resizes for the keyboard only after focus moves here, so a field near the bottom
+    // ended up hidden behind the keyboard until the user typed. Scroll it into view once the
+    // keyboard has opened.
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    var focused by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         placeholder = placeholder?.let { { Text(it) } },
+        trailingIcon = trailing,
         singleLine = !multiline,
         minLines = if (multiline) 3 else 1,
         isError = message != null,
@@ -371,7 +473,65 @@ private fun Field(
             // "Next" moves to the following field; multi-line fields keep Enter for new lines.
             imeAction = if (multiline) ImeAction.Default else ImeAction.Next,
         ),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
+            .onFocusChanged { state ->
+                if (state.isFocused && !focused) scope.launch { delay(350); bringIntoView.bringIntoView() }
+                if (!state.isFocused && focused) onFocusLost?.invoke()
+                focused = state.isFocused
+            },
+    )
+}
+
+/** A date field ("Mar 2024") with a calendar button that opens a month/year picker. Typing still works. */
+@Composable
+private fun DateField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    error: String? = null,
+) {
+    var picking by remember { mutableStateOf(false) }
+    Field(label, value, onChange, modifier, placeholder = placeholder, error = error, trailing = {
+        IconButton(onClick = { picking = true }) { Icon(Icons.Default.CalendarMonth, "Pick $label date") }
+    })
+    if (picking) MonthYearDialog(value, onDismiss = { picking = false }) { onChange(it); picking = false }
+}
+
+@Composable
+private fun MonthYearDialog(initial: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val thisYear = remember { java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) }
+    val parsed = remember(initial) { Validation.parseMonthYear(initial) }
+    var year by rememberSaveable { mutableIntStateOf(parsed?.div(12) ?: thisYear) }
+    val selected = parsed?.takeIf { it / 12 == year }?.rem(12)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Pick a month") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { year-- }, enabled = year > 1950) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous year") }
+                    Text("$year", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                    // Allow a few years ahead for expected graduation dates.
+                    IconButton(onClick = { year++ }, enabled = year < thisYear + 6) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next year") }
+                }
+                for (row in 0 until 4) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (col in 0 until 3) {
+                        val m = row * 3 + col
+                        FilterChip(
+                            selected = m == selected,
+                            onClick = { onPick(Validation.formatMonthYear(year, m)) },
+                            label = { Text(Validation.monthNames[m], textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onPick("$year") }) { Text("Year only") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -381,11 +541,21 @@ private fun PersonalEditor(vm: ResumeViewModel, r: Resume, update: (Resume) -> U
     val set: (com.androtask.app.model.PersonalInfo) -> Unit = { update(r.copy(personal = it)) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // A picked photo goes through the crop screen before it's saved.
+    var cropping by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val cantUse = { Toast.makeText(context, "Couldn't use that image", Toast.LENGTH_SHORT).show() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) scope.launch {
-            vm.setPhoto(r.id, uri).onFailure { Toast.makeText(context, "Couldn't use that image", Toast.LENGTH_SHORT).show() }
+            vm.decodeForCrop(uri).onSuccess { cropping = it }.onFailure { cantUse() }
         }
     }
+    cropping?.let { bmp ->
+        PhotoCropDialog(bmp, onDismiss = { cropping = null }) { cropped ->
+            cropping = null
+            scope.launch { vm.setPhoto(r.id, cropped).onFailure { cantUse() } }
+        }
+    }
+    val region = remember { phoneRegion(context) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         val bmp = remember(p.photoPath) { p.photoPath?.let { BitmapFactory.decodeFile(it) } }
         Box(
@@ -409,12 +579,26 @@ private fun PersonalEditor(vm: ResumeViewModel, r: Resume, update: (Resume) -> U
     Field("Full name", p.fullName, { set(p.copy(fullName = it)) }, capitalization = words)
     Field("Job title", p.jobTitle, { set(p.copy(jobTitle = it)) }, placeholder = "e.g. Registered Nurse", capitalization = words)
     Field("Email", p.email, { set(p.copy(email = it)) }, keyboard = KeyboardType.Email, error = Validation.emailError(p.email))
-    Field("Phone", p.phone, { set(p.copy(phone = it)) }, keyboard = KeyboardType.Phone, error = Validation.phoneError(p.phone))
+    // Formatted to international form ("+91 98765 43210") when the user leaves the field.
+    val latest by rememberUpdatedState(r)
+    Field("Phone", p.phone, { set(p.copy(phone = it)) }, keyboard = KeyboardType.Phone, error = Validation.phoneError(p.phone),
+        onFocusLost = {
+            val cur = latest.personal
+            val formatted = PhoneFormat.format(cur.phone, region)
+            if (formatted != cur.phone) update(latest.copy(personal = cur.copy(phone = formatted)))
+        })
     Field("City, Country", p.location, { set(p.copy(location = it)) }, capitalization = words)
     Field("LinkedIn", p.linkedin, { set(p.copy(linkedin = it)) }, keyboard = KeyboardType.Uri, placeholder = "linkedin.com/in/you",
         error = Validation.urlError(p.linkedin))
     Field("Website / portfolio", p.website, { set(p.copy(website = it)) }, keyboard = KeyboardType.Uri,
         error = Validation.urlError(p.website))
+}
+
+/** The user's country for reading local phone numbers: mobile network, then SIM, then device locale. */
+private fun phoneRegion(context: android.content.Context): String {
+    val tm = context.getSystemService(android.telephony.TelephonyManager::class.java)
+    return listOf(tm?.networkCountryIso, tm?.simCountryIso, java.util.Locale.getDefault().country)
+        .firstOrNull { !it.isNullOrBlank() }.orEmpty()
 }
 
 @Composable
@@ -429,9 +613,9 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
             }
         }
         SectionType.EXPERIENCE -> {
-            r.experience.forEachIndexed { i, e ->
+            ReorderList(r.experience, { it.id }, { update(r.copy(experience = it)) }) { i, e, handle, dragging ->
                 val set: (Experience) -> Unit = { update(r.copy(experience = r.experience.replaced(i, it))) }
-                ItemCard(i, r.experience.size, "job",
+                ItemCard(i, r.experience.size, "job", handle, dragging,
                     onMove = { d -> update(r.copy(experience = r.experience.moved(i, d))) },
                     onDelete = {
                         remove("Job removed", { it.copy(experience = it.experience.filterNot { x -> x.id == e.id }) },
@@ -441,8 +625,8 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
                     Field("Company", e.company, { set(e.copy(company = it)) })
                     Field("Location", e.location, { set(e.copy(location = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Field("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f), placeholder = "Jan 2022")
-                        if (!e.current) Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f), placeholder = "Mar 2024",
+                        DateField("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f), placeholder = "Jan 2022")
+                        if (!e.current) DateField("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f), placeholder = "Mar 2024",
                             error = Validation.dateRangeError(e.startDate, e.endDate))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -461,9 +645,9 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
             AddButton("Add job") { update(r.copy(experience = r.experience + Experience())) }
         }
         SectionType.EDUCATION -> {
-            r.education.forEachIndexed { i, e ->
+            ReorderList(r.education, { it.id }, { update(r.copy(education = it)) }) { i, e, handle, dragging ->
                 val set: (Education) -> Unit = { update(r.copy(education = r.education.replaced(i, it))) }
-                ItemCard(i, r.education.size, "education entry",
+                ItemCard(i, r.education.size, "education entry", handle, dragging,
                     onMove = { d -> update(r.copy(education = r.education.moved(i, d))) },
                     onDelete = {
                         remove("Education entry removed", { it.copy(education = it.education.filterNot { x -> x.id == e.id }) },
@@ -473,8 +657,8 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
                     Field("School / university", e.school, { set(e.copy(school = it)) })
                     Field("Location", e.location, { set(e.copy(location = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Field("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f))
-                        Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f),
+                        DateField("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f))
+                        DateField("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f),
                             error = Validation.dateRangeError(e.startDate, e.endDate))
                     }
                     Field("Details (GPA, honours, courses)", e.details, { set(e.copy(details = it)) }, multiline = true)
@@ -496,9 +680,9 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
                 { it.copy(languages = it.languages.reinserted(i, s)) })
         }
         SectionType.PROJECTS -> {
-            r.projects.forEachIndexed { i, p ->
+            ReorderList(r.projects, { it.id }, { update(r.copy(projects = it)) }) { i, p, handle, dragging ->
                 val set: (Project) -> Unit = { update(r.copy(projects = r.projects.replaced(i, it))) }
-                ItemCard(i, r.projects.size, "project",
+                ItemCard(i, r.projects.size, "project", handle, dragging,
                     onMove = { d -> update(r.copy(projects = r.projects.moved(i, d))) },
                     onDelete = {
                         remove("Project removed", { it.copy(projects = it.projects.filterNot { x -> x.id == p.id }) },
@@ -512,9 +696,9 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
             AddButton("Add project") { update(r.copy(projects = r.projects + Project())) }
         }
         SectionType.CERTIFICATIONS -> {
-            r.certifications.forEachIndexed { i, c ->
+            ReorderList(r.certifications, { it.id }, { update(r.copy(certifications = it)) }) { i, c, handle, dragging ->
                 val set: (Certification) -> Unit = { update(r.copy(certifications = r.certifications.replaced(i, it))) }
-                ItemCard(i, r.certifications.size, "certificate",
+                ItemCard(i, r.certifications.size, "certificate", handle, dragging,
                     onMove = { d -> update(r.copy(certifications = r.certifications.moved(i, d))) },
                     onDelete = {
                         remove("Certificate removed", { it.copy(certifications = it.certifications.filterNot { x -> x.id == c.id }) },
@@ -523,16 +707,16 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
                     Field("Certificate", c.name, { set(c.copy(name = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Field("Issuer", c.issuer, { set(c.copy(issuer = it)) }, Modifier.weight(1f))
-                        Field("Date", c.date, { set(c.copy(date = it)) }, Modifier.weight(1f))
+                        DateField("Date", c.date, { set(c.copy(date = it)) }, Modifier.weight(1f))
                     }
                 }
             }
             AddButton("Add certificate") { update(r.copy(certifications = r.certifications + Certification())) }
         }
         SectionType.REFERENCES -> {
-            r.references.forEachIndexed { i, ref ->
+            ReorderList(r.references, { it.id }, { update(r.copy(references = it)) }) { i, ref, handle, dragging ->
                 val set: (Reference) -> Unit = { update(r.copy(references = r.references.replaced(i, it))) }
-                ItemCard(i, r.references.size, "reference",
+                ItemCard(i, r.references.size, "reference", handle, dragging,
                     onMove = { d -> update(r.copy(references = r.references.moved(i, d))) },
                     onDelete = {
                         remove("Reference removed", { it.copy(references = it.references.filterNot { x -> x.id == ref.id }) },
@@ -571,17 +755,23 @@ private fun ItemCard(
     index: Int,
     count: Int,
     noun: String,
+    handle: Modifier,
+    dragging: Boolean,
     onMove: (Int) -> Unit,
     onDelete: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val name = "$noun ${index + 1}"
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (dragging) 8.dp else 0.dp),
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (count > 1) DragHandle(handle, name,
+                    onUp = if (index > 0) ({ onMove(-1) }) else null,
+                    onDown = if (index < count - 1) ({ onMove(1) }) else null)
                 Text("#${index + 1}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Default.ArrowUpward, "Move $name up") }
-                IconButton(onClick = { onMove(1) }, enabled = index < count - 1) { Icon(Icons.Default.ArrowDownward, "Move $name down") }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete $name") }
             }
             content()
@@ -597,8 +787,11 @@ private fun SkillList(
     onChange: (List<Skill>) -> Unit,
     onDelete: (Skill, Int) -> Unit,
 ) {
-    items.forEachIndexed { i, s ->
+    ReorderList(items, { it.id }, onChange) { i, s, handle, _ ->
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (items.size > 1) DragHandle(handle, "$noun ${s.name.ifBlank { "${i + 1}" }}",
+                onUp = if (i > 0) ({ onChange(items.moved(i, -1)) }) else null,
+                onDown = if (i < items.lastIndex) ({ onChange(items.moved(i, 1)) }) else null)
             Field("Name", s.name, { onChange(items.replaced(i, s.copy(name = it))) }, Modifier.weight(1f))
             var open by remember { mutableStateOf(false) }
             Box {

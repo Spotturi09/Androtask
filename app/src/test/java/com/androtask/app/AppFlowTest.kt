@@ -73,8 +73,13 @@ class ReorderHideFlowTest : FlowTestBase() {
         val list = rule.onNode(hasScrollAction())
         list.performScrollToNode(hasText("Personal details"))
         rule.onNodeWithText("Personal details").performClick() // collapse
-        list.performScrollToNode(hasContentDescription("Move Skills up"))
-        rule.onNodeWithContentDescription("Move Skills up").performClick()
+        // Sections are dragged by a handle; screen readers get "Move up/down" actions on it.
+        list.performScrollToNode(hasContentDescription("Reorder Skills"))
+        val handle = rule.onNodeWithContentDescription("Reorder Skills").fetchSemanticsNode()
+        rule.runOnUiThread {
+            handle.config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
+                .first { it.label == "Move Skills up" }.action()
+        }
         list.performScrollToNode(hasContentDescription("Hide References from resume"))
         rule.onNodeWithContentDescription("Hide References from resume").performClick()
         backgroundApp()

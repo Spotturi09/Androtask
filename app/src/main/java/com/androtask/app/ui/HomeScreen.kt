@@ -29,6 +29,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardActions
@@ -140,6 +142,18 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
                         DropdownMenuItem(text = { Text("Restore from backup") }, onClick = {
                             menu = false; importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                         })
+                        HorizontalDivider()
+                        // Android's own backup (see res/xml/data_extraction_rules.xml) copies resumes and photos daily.
+                        DropdownMenuItem(
+                            text = {
+                                Text("Resumes and photos are also backed up automatically to your Google account when " +
+                                    "Android backup is on. Your Gemini key isn't.",
+                                    style = MaterialTheme.typography.bodySmall)
+                            },
+                            onClick = {},
+                            enabled = false,
+                            modifier = Modifier.width(280.dp),
+                        )
                     }
                 },
             )
@@ -147,6 +161,7 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { showNew = true },
+                modifier = Modifier.testTag("new_resume"),
                 icon = { Icon(Icons.Default.Add, null) },
                 text = { Text("New resume") },
             )
