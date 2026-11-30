@@ -55,6 +55,14 @@ class ResumeLayoutTest {
         doc.pages.forEach { p -> assertTrue(p.ops.first() is DrawOp.Rect) }
     }
 
+    @Test fun sidebarWritesLevelsAsTextNotJustDots() {
+        // QA BUG-18: the level dots alone are invisible to ATS parsers and screen readers.
+        val texts = layoutResume(SampleData.resume(TemplateId.SIDEBAR), m).pages
+            .flatMap { it.ops }.filterIsInstance<DrawOp.Text>().map { it.text }
+        assertTrue(texts.toString(), texts.any { it.startsWith("Kotlin (") })
+        assertTrue(texts.toString(), texts.contains("English (Native)"))
+    }
+
     @Test fun hiddenAndEmptySectionsDoNotRender() {
         val r = SampleData.resume(TemplateId.CLASSIC).toggleHidden(SectionType.REFERENCES).copy(projects = emptyList())
         val texts = layoutResume(r, m).pages.flatMap { it.ops }.filterIsInstance<DrawOp.Text>().map { it.text }

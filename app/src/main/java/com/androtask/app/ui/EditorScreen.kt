@@ -99,12 +99,22 @@ import com.androtask.app.model.Reference
 import com.androtask.app.model.Resume
 import com.androtask.app.model.SectionType
 import com.androtask.app.model.Skill
+import com.androtask.app.model.Validation
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import com.androtask.app.layout.languageLevelLabel
 import com.androtask.app.layout.skillLevelLabel
 import kotlinx.coroutines.launch
 
 private fun <T> List<T>.replaced(i: Int, item: T) = toMutableList().also { it[i] = item }
 private fun <T> List<T>.removed(i: Int) = toMutableList().also { it.removeAt(i) }
+private fun <T> List<T>.reinserted(i: Int, item: T) = toMutableList().also { it.add(i.coerceIn(0, it.size), item) }
+
+/** Removes an entry and offers Undo: (snackbar text, remove, put back). */
+typealias RemoveWithUndo = (message: String, remove: (Resume) -> Resume, restore: (Resume) -> Resume) -> Unit
 private fun <T> List<T>.moved(i: Int, delta: Int): List<T> {
     val to = (i + delta).coerceIn(0, lastIndex)
     return toMutableList().also { it.add(to, it.removeAt(i)) }
@@ -144,6 +154,15 @@ fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview:
         scope.launch {
             val res = snackbar.showSnackbar("Updated by Gemini — check the [brackets]", actionLabel = "Undo", duration = SnackbarDuration.Long)
             if (res == SnackbarResult.ActionPerformed) vm.resume(id)?.let { vm.update(revert(it)) }
+        }
+    }
+
+    val removeWithUndo: RemoveWithUndo = { message, remove, restore ->
+        vm.resume(id)?.let { vm.update(remove(it)) }
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val res = snackbar.showSnackbar(message, actionLabel = "Undo", duration = SnackbarDuration.Long)
+            if (res == SnackbarResult.ActionPerformed) vm.resume(id)?.let { vm.update(restore(it)) }
         }
     }
 
@@ -214,7 +233,7 @@ fun EditorScreen(vm: ResumeViewModel, id: String, onBack: () -> Unit, onPreview:
                     onToggleHidden = { update(resume.toggleHidden(section)) },
                     onUp = if (idx > 0) ({ update(resume.moveSection(section, -1)) }) else null,
                     onDown = if (idx < order.lastIndex) ({ update(resume.moveSection(section, 1)) }) else null,
-                ) { SectionEditor(section, resume, update, aiActions) }
+                ) { SectionEditor(section, resume, update, aiActions, removeWithUndo) }
             }
             item {
                 Button(onClick = onPreview, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -305,10 +324,12 @@ private fun SectionCard(
                     if (hidden) "Show $title on resume" else "Hide $title from resume")
             }
             if (onUp != null || onDown != null) {
-                IconButton(onClick = { onUp?.invoke() }, enabled = onUp != null) { Icon(Icons.Default.KeyboardArrowUp, "Move $title up") }
-                IconButton(onClick = { onDown?.invoke() }, enabled = onDown != null) { Icon(Icons.Default.KeyboardArrowDown, "Move $title down") }
+                // Straight arrows for moving, so they can't be mistaken for the expand chevron.
+                IconButton(onClick = { onUp?.invoke() }, enabled = onUp != null) { Icon(Icons.Default.ArrowUpward, "Move $title up") }
+                IconButton(onClick = { onDown?.invoke() }, enabled = onDown != null) { Icon(Icons.Default.ArrowDownward, "Move $title down") }
             }
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, Modifier.padding(8.dp))
+            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                if (expanded) "Collapse $title" else "Expand $title", Modifier.padding(8.dp))
         }
         AnimatedVisibility(expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -328,7 +349,12 @@ private fun Field(
     multiline: Boolean = false,
     keyboard: KeyboardType = KeyboardType.Text,
     placeholder: String? = null,
+    error: String? = null,
+    capitalization: KeyboardCapitalization? = null,
 ) {
+    // Template phrases contain [brackets] to fill in; flag any that are left.
+    val leftovers = remember(value) { Validation.placeholders(value) }
+    val message = error ?: leftovers.takeIf { it.isNotEmpty() }?.let { "Replace ${it.distinct().take(3).joinToString(", ")}" }
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -336,9 +362,14 @@ private fun Field(
         placeholder = placeholder?.let { { Text(it) } },
         singleLine = !multiline,
         minLines = if (multiline) 3 else 1,
+        isError = message != null,
+        supportingText = message?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboard,
-            capitalization = if (keyboard == KeyboardType.Text) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+            capitalization = capitalization
+                ?: if (keyboard == KeyboardType.Text) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+            // "Next" moves to the following field; multi-line fields keep Enter for new lines.
+            imeAction = if (multiline) ImeAction.Default else ImeAction.Next,
         ),
         modifier = modifier.fillMaxWidth(),
     )
@@ -374,17 +405,20 @@ private fun PersonalEditor(vm: ResumeViewModel, r: Resume, update: (Resume) -> U
     }
     Text("Photos appear on the Modern and Sidebar templates. Many US/UK employers prefer no photo.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Field("Full name", p.fullName, { set(p.copy(fullName = it)) })
-    Field("Job title", p.jobTitle, { set(p.copy(jobTitle = it)) }, placeholder = "e.g. Registered Nurse")
-    Field("Email", p.email, { set(p.copy(email = it)) }, keyboard = KeyboardType.Email)
-    Field("Phone", p.phone, { set(p.copy(phone = it)) }, keyboard = KeyboardType.Phone)
-    Field("City, Country", p.location, { set(p.copy(location = it)) })
-    Field("LinkedIn", p.linkedin, { set(p.copy(linkedin = it)) }, keyboard = KeyboardType.Uri, placeholder = "linkedin.com/in/you")
-    Field("Website / portfolio", p.website, { set(p.copy(website = it)) }, keyboard = KeyboardType.Uri)
+    val words = KeyboardCapitalization.Words
+    Field("Full name", p.fullName, { set(p.copy(fullName = it)) }, capitalization = words)
+    Field("Job title", p.jobTitle, { set(p.copy(jobTitle = it)) }, placeholder = "e.g. Registered Nurse", capitalization = words)
+    Field("Email", p.email, { set(p.copy(email = it)) }, keyboard = KeyboardType.Email, error = Validation.emailError(p.email))
+    Field("Phone", p.phone, { set(p.copy(phone = it)) }, keyboard = KeyboardType.Phone, error = Validation.phoneError(p.phone))
+    Field("City, Country", p.location, { set(p.copy(location = it)) }, capitalization = words)
+    Field("LinkedIn", p.linkedin, { set(p.copy(linkedin = it)) }, keyboard = KeyboardType.Uri, placeholder = "linkedin.com/in/you",
+        error = Validation.urlError(p.linkedin))
+    Field("Website / portfolio", p.website, { set(p.copy(website = it)) }, keyboard = KeyboardType.Uri,
+        error = Validation.urlError(p.website))
 }
 
 @Composable
-private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (Resume) -> Unit, ai: AiActions) {
+private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (Resume) -> Unit, ai: AiActions, remove: RemoveWithUndo) {
     when (section) {
         SectionType.SUMMARY -> {
             Field("Professional summary", r.summary, { update(r.copy(summary = it)) }, multiline = true,
@@ -397,15 +431,19 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
         SectionType.EXPERIENCE -> {
             r.experience.forEachIndexed { i, e ->
                 val set: (Experience) -> Unit = { update(r.copy(experience = r.experience.replaced(i, it))) }
-                ItemCard(i, r.experience.size,
+                ItemCard(i, r.experience.size, "job",
                     onMove = { d -> update(r.copy(experience = r.experience.moved(i, d))) },
-                    onDelete = { update(r.copy(experience = r.experience.removed(i))) }) {
+                    onDelete = {
+                        remove("Job removed", { it.copy(experience = it.experience.filterNot { x -> x.id == e.id }) },
+                            { it.copy(experience = it.experience.reinserted(i, e)) })
+                    }) {
                     Field("Job title", e.role, { set(e.copy(role = it)) })
                     Field("Company", e.company, { set(e.copy(company = it)) })
                     Field("Location", e.location, { set(e.copy(location = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Field("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f), placeholder = "Jan 2022")
-                        if (!e.current) Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f), placeholder = "Mar 2024")
+                        if (!e.current) Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f), placeholder = "Mar 2024",
+                            error = Validation.dateRangeError(e.startDate, e.endDate))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(e.current, { set(e.copy(current = it)) }); Text("I currently work here")
@@ -425,15 +463,19 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
         SectionType.EDUCATION -> {
             r.education.forEachIndexed { i, e ->
                 val set: (Education) -> Unit = { update(r.copy(education = r.education.replaced(i, it))) }
-                ItemCard(i, r.education.size,
+                ItemCard(i, r.education.size, "education entry",
                     onMove = { d -> update(r.copy(education = r.education.moved(i, d))) },
-                    onDelete = { update(r.copy(education = r.education.removed(i))) }) {
+                    onDelete = {
+                        remove("Education entry removed", { it.copy(education = it.education.filterNot { x -> x.id == e.id }) },
+                            { it.copy(education = it.education.reinserted(i, e)) })
+                    }) {
                     Field("Degree / qualification", e.degree, { set(e.copy(degree = it)) })
                     Field("School / university", e.school, { set(e.copy(school = it)) })
                     Field("Location", e.location, { set(e.copy(location = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Field("Start", e.startDate, { set(e.copy(startDate = it)) }, Modifier.weight(1f))
-                        Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f))
+                        Field("End", e.endDate, { set(e.copy(endDate = it)) }, Modifier.weight(1f),
+                            error = Validation.dateRangeError(e.startDate, e.endDate))
                     }
                     Field("Details (GPA, honours, courses)", e.details, { set(e.copy(details = it)) }, multiline = true)
                 }
@@ -441,20 +483,29 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
             AddButton("Add education") { update(r.copy(education = r.education + Education())) }
         }
         SectionType.SKILLS -> {
-            SkillList(r.skills, ::skillLevelLabel) { update(r.copy(skills = it)) }
+            SkillList(r.skills, "skill", ::skillLevelLabel, { update(r.copy(skills = it)) }) { s, i ->
+                remove("Skill removed", { it.copy(skills = it.skills.filterNot { x -> x.id == s.id }) },
+                    { it.copy(skills = it.skills.reinserted(i, s)) })
+            }
             PhraseButton("Suggested skills", PhraseKind.SKILL) { name ->
                 if (r.skills.none { it.name.equals(name, true) }) update(r.copy(skills = r.skills + Skill(name = name)))
             }
         }
-        SectionType.LANGUAGES -> SkillList(r.languages, ::languageLevelLabel) { update(r.copy(languages = it)) }
+        SectionType.LANGUAGES -> SkillList(r.languages, "language", ::languageLevelLabel, { update(r.copy(languages = it)) }) { s, i ->
+            remove("Language removed", { it.copy(languages = it.languages.filterNot { x -> x.id == s.id }) },
+                { it.copy(languages = it.languages.reinserted(i, s)) })
+        }
         SectionType.PROJECTS -> {
             r.projects.forEachIndexed { i, p ->
                 val set: (Project) -> Unit = { update(r.copy(projects = r.projects.replaced(i, it))) }
-                ItemCard(i, r.projects.size,
+                ItemCard(i, r.projects.size, "project",
                     onMove = { d -> update(r.copy(projects = r.projects.moved(i, d))) },
-                    onDelete = { update(r.copy(projects = r.projects.removed(i))) }) {
+                    onDelete = {
+                        remove("Project removed", { it.copy(projects = it.projects.filterNot { x -> x.id == p.id }) },
+                            { it.copy(projects = it.projects.reinserted(i, p)) })
+                    }) {
                     Field("Project name", p.name, { set(p.copy(name = it)) })
-                    Field("Link", p.link, { set(p.copy(link = it)) }, keyboard = KeyboardType.Uri)
+                    Field("Link", p.link, { set(p.copy(link = it)) }, keyboard = KeyboardType.Uri, error = Validation.urlError(p.link))
                     Field("Description (one point per line)", p.description, { set(p.copy(description = it)) }, multiline = true)
                 }
             }
@@ -463,9 +514,12 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
         SectionType.CERTIFICATIONS -> {
             r.certifications.forEachIndexed { i, c ->
                 val set: (Certification) -> Unit = { update(r.copy(certifications = r.certifications.replaced(i, it))) }
-                ItemCard(i, r.certifications.size,
+                ItemCard(i, r.certifications.size, "certificate",
                     onMove = { d -> update(r.copy(certifications = r.certifications.moved(i, d))) },
-                    onDelete = { update(r.copy(certifications = r.certifications.removed(i))) }) {
+                    onDelete = {
+                        remove("Certificate removed", { it.copy(certifications = it.certifications.filterNot { x -> x.id == c.id }) },
+                            { it.copy(certifications = it.certifications.reinserted(i, c)) })
+                    }) {
                     Field("Certificate", c.name, { set(c.copy(name = it)) })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Field("Issuer", c.issuer, { set(c.copy(issuer = it)) }, Modifier.weight(1f))
@@ -478,9 +532,12 @@ private fun ColumnScope.SectionEditor(section: SectionType, r: Resume, update: (
         SectionType.REFERENCES -> {
             r.references.forEachIndexed { i, ref ->
                 val set: (Reference) -> Unit = { update(r.copy(references = r.references.replaced(i, it))) }
-                ItemCard(i, r.references.size,
+                ItemCard(i, r.references.size, "reference",
                     onMove = { d -> update(r.copy(references = r.references.moved(i, d))) },
-                    onDelete = { update(r.copy(references = r.references.removed(i))) }) {
+                    onDelete = {
+                        remove("Reference removed", { it.copy(references = it.references.filterNot { x -> x.id == ref.id }) },
+                            { it.copy(references = it.references.reinserted(i, ref)) })
+                    }) {
                     Field("Name", ref.name, { set(ref.copy(name = it)) })
                     Field("Position & company", ref.position, { set(ref.copy(position = it)) })
                     Field("Email or phone", ref.contact, { set(ref.copy(contact = it)) })
@@ -510,14 +567,22 @@ private fun AddButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ItemCard(index: Int, count: Int, onMove: (Int) -> Unit, onDelete: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun ItemCard(
+    index: Int,
+    count: Int,
+    noun: String,
+    onMove: (Int) -> Unit,
+    onDelete: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val name = "$noun ${index + 1}"
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHighest)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("#${index + 1}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Default.KeyboardArrowUp, "Move up") }
-                IconButton(onClick = { onMove(1) }, enabled = index < count - 1) { Icon(Icons.Default.KeyboardArrowDown, "Move down") }
-                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete") }
+                IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Default.ArrowUpward, "Move $name up") }
+                IconButton(onClick = { onMove(1) }, enabled = index < count - 1) { Icon(Icons.Default.ArrowDownward, "Move $name down") }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete $name") }
             }
             content()
         }
@@ -525,13 +590,22 @@ private fun ItemCard(index: Int, count: Int, onMove: (Int) -> Unit, onDelete: ()
 }
 
 @Composable
-private fun SkillList(items: List<Skill>, levelLabel: (Int) -> String, onChange: (List<Skill>) -> Unit) {
+private fun SkillList(
+    items: List<Skill>,
+    noun: String,
+    levelLabel: (Int) -> String,
+    onChange: (List<Skill>) -> Unit,
+    onDelete: (Skill, Int) -> Unit,
+) {
     items.forEachIndexed { i, s ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Field("Name", s.name, { onChange(items.replaced(i, s.copy(name = it))) }, Modifier.weight(1f))
             var open by remember { mutableStateOf(false) }
             Box {
-                TextButton(onClick = { open = true }) { Text(levelLabel(s.level).ifEmpty { "Level" }) }
+                TextButton(
+                    onClick = { open = true },
+                    modifier = Modifier.semantics { contentDescription = "Level for ${s.name.ifBlank { noun }}: ${levelLabel(s.level).ifEmpty { "not shown" }}" },
+                ) { Text(levelLabel(s.level).ifEmpty { "Level" }) }
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                     (0..5).forEach { lvl ->
                         DropdownMenuItem(text = { Text(if (lvl == 0) "Don't show level" else levelLabel(lvl)) },
@@ -539,10 +613,10 @@ private fun SkillList(items: List<Skill>, levelLabel: (Int) -> String, onChange:
                     }
                 }
             }
-            IconButton(onClick = { onChange(items.removed(i)) }) { Icon(Icons.Default.Delete, "Delete") }
+            IconButton(onClick = { onDelete(s, i) }) { Icon(Icons.Default.Delete, "Delete $noun ${s.name.ifBlank { "${i + 1}" }}") }
         }
     }
-    AddButton("Add") { onChange(items + Skill()) }
+    AddButton("Add $noun") { onChange(items + Skill()) }
 }
 
 private enum class PhraseKind { SUMMARY, BULLET, SKILL }

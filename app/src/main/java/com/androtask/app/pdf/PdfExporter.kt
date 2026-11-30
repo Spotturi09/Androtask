@@ -36,7 +36,13 @@ object PdfExporter {
         Typeface.create(family, s)
     }
 
-    private fun textPaint(style: TextStyle) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /**
+     * Subpixel + linear text keep glyph positions fractional and unhinted. Without them the PDF
+     * backend rounds each glyph to a whole point, which with the Serif face shrank word gaps so
+     * far that PDF text extractors (and ATS parsers) ran words together ("Unit testing" →
+     * "Unittesting"). It also makes measureText() match what is drawn.
+     */
+    private fun textPaint(style: TextStyle) = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
         typeface = typeface(style)
         textSize = style.size
         color = style.color.toInt()
