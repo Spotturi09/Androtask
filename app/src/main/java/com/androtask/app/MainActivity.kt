@@ -35,6 +35,12 @@ class MainActivity : ComponentActivity() {
         vm.onJobShared(text)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // AI Pro: count credit packs paid while the app was away (e.g. a pending payment that completed).
+        vm.connectStoreIfPro()
+    }
+
     override fun onStop() {
         // Persist anything still waiting for the autosave debounce.
         vm.saveDirtyNow()

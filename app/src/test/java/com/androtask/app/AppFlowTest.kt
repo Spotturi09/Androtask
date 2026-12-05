@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasContentDescription
 import com.androtask.app.model.SectionType
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasScrollAction
 import androidx.test.core.app.ApplicationProvider
@@ -102,10 +103,17 @@ class AiSettingsFlowTest : FlowTestBase() {
         val settings = com.androtask.app.ai.AiSettings(ApplicationProvider.getApplicationContext())
         assertTrue(!settings.configured)
         rule.onNodeWithText("Import existing resume", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("Gemini AI settings").assertIsDisplayed()
+        rule.onNodeWithText("AI settings").assertIsDisplayed()
+        // Two options; "own key" is preselected and AI Pro says it isn't set up in this (test) build.
+        rule.onNodeWithText("Use my own Gemini key").assertIsDisplayed()
+        rule.onNodeWithText("AI Pro: no key needed").performScrollTo().performClick()
+        rule.onNodeWithText("AI Pro isn't available in this version of the app yet. Use your own key for now.")
+            .performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Use my own Gemini key").performScrollTo().performClick()
         rule.onNode(hasSetTextAction() and hasText("Gemini API key")).performTextInput("test-key-123")
         rule.onNodeWithText("Save", useUnmergedTree = true).performClick()
         assertEquals("test-key-123", settings.apiKey)
+        assertEquals(com.androtask.app.ai.AiMode.OWN_KEY, settings.mode)
         assertEquals(com.androtask.app.ai.GeminiClient.DEFAULT_MODEL, settings.model)
     }
 }
@@ -142,6 +150,6 @@ class AiToolsCardFlowTest : FlowTestBase() {
         rule.onNodeWithText("Create", useUnmergedTree = true).performClick()
         rule.onNodeWithText("AI tools (Gemini)").assertIsDisplayed()
         rule.onNodeWithText("Career level", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("Gemini AI settings").assertIsDisplayed() // no key yet
+        rule.onNodeWithText("AI settings").assertIsDisplayed() // no key yet
     }
 }

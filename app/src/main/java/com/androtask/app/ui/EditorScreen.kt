@@ -289,7 +289,7 @@ fun EditorScreen(
         }
     }
 
-    if (showAiSettings) AiSettingsDialog(vm.aiSettings, onDismiss = { showAiSettings = false })
+    if (showAiSettings) AiSettingsDialog(vm.aiSettings, vm.creditStore, onDismiss = { showAiSettings = false })
     if (showTailor) JobTailorDialog(onDismiss = { showTailor = false }) { input ->
         showTailor = false
         runAi("Reading the job and tailoring your resume…", {
@@ -304,7 +304,7 @@ fun EditorScreen(
     busy?.let { AiBusyDialog(it) }
     aiError?.let { e ->
         AiErrorDialog(e.message ?: "Unknown error", onDismiss = { aiError = null },
-            onOpenSettings = if (e.kind in setOf(AiException.Kind.NO_KEY, AiException.Kind.BAD_KEY, AiException.Kind.BAD_MODEL)) ({ showAiSettings = true }) else null)
+            onOpenSettings = if (e.fixInSettings) ({ showAiSettings = true }) else null)
     }
 }
 

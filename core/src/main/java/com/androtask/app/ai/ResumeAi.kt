@@ -59,7 +59,7 @@ data class AiResult(val resume: Resume, val changes: List<String>)
 @Serializable data class AiReference(val name: String = "", val position: String = "", val contact: String = "")
 
 /** Resume features powered by Gemini. Every call is blocking; run it off the main thread. */
-class ResumeAi(private val client: GeminiClient) {
+class ResumeAi(private val client: AiBackend) {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; encodeDefaults = true }
 
