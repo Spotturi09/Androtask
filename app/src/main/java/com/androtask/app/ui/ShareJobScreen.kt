@@ -116,10 +116,10 @@ fun ShareJobScreen(vm: ResumeViewModel, onDone: (String) -> Unit, onCancel: () -
         }
     }
 
-    if (showSettings) AiSettingsDialog(vm.aiSettings, onDismiss = { showSettings = false })
+    if (showSettings) AiSettingsDialog(vm.aiSettings, vm.creditStore, onDismiss = { showSettings = false })
     busy?.let { AiBusyDialog(it) }
     error?.let { e ->
         AiErrorDialog(e.message ?: "Unknown error", onDismiss = { error = null },
-            onOpenSettings = if (e.kind in setOf(AiException.Kind.NO_KEY, AiException.Kind.BAD_KEY, AiException.Kind.BAD_MODEL)) ({ showSettings = true }) else null)
+            onOpenSettings = if (e.fixInSettings) ({ showSettings = true }) else null)
     }
 }

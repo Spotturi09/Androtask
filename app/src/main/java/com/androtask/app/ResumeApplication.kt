@@ -1,13 +1,20 @@
 package com.androtask.app
 
 import android.app.Application
+import com.androtask.app.ai.FirebaseAi
 import com.google.android.gms.ads.MobileAds
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 
-class ResumeApplication : Application()
+class ResumeApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        // AI Pro: App Check must be in place before the first Firebase AI request. No-op without google-services.json.
+        FirebaseAi.installAppCheck(this)
+    }
+}
 
 /**
  * Starts the Ads SDK lazily: the banner calls [start] after Home has drawn its first frame, so

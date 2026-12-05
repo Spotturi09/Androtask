@@ -25,11 +25,20 @@ sealed interface Part {
 
 /** Errors shown to the user, with a plain-language message. */
 class AiException(message: String, val kind: Kind, cause: Throwable? = null) : Exception(message, cause) {
-    enum class Kind { NO_KEY, BAD_KEY, QUOTA, BLOCKED, NETWORK, BAD_RESPONSE, BAD_MODEL, TOO_LARGE }
+    enum class Kind {
+        NO_KEY, BAD_KEY, QUOTA, BLOCKED, NETWORK, BAD_RESPONSE, BAD_MODEL, TOO_LARGE,
+        /** AI Pro: no credits left. */
+        NO_CREDITS,
+        /** AI Pro: not set up in this build, or the service is switched off. */
+        NOT_AVAILABLE,
+    }
+
+    /** Errors the user fixes in AI settings (enter a key, buy credits, switch option). */
+    val fixInSettings: Boolean get() = kind in setOf(Kind.NO_KEY, Kind.BAD_KEY, Kind.BAD_MODEL, Kind.NO_CREDITS, Kind.NOT_AVAILABLE)
 }
 
 /**
- * Minimal client for the Gemini API `generateContent` REST endpoint.
+ * Minimal client for the Gemini API `generateContent` REST endpoint, using the user's own key.
  * No SDK dependency, so it runs on Android and in plain JVM tests.
  */
 class GeminiClient(
@@ -37,7 +46,7 @@ class GeminiClient(
     val model: String = DEFAULT_MODEL,
     private val baseUrl: String = "https://generativelanguage.googleapis.com/v1beta",
     private val timeoutMs: Int = 120_000,
-) {
+) : AiBackend {
     private val json = Json { ignoreUnknownKeys = true }
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -46,7 +55,7 @@ class GeminiClient(
         .build()
 
     /** Sends [parts] and returns the model's text answer. */
-    fun generate(parts: List<Part>, jsonOutput: Boolean = false, temperature: Double = 0.3): String {
+    override fun generate(parts: List<Part>, jsonOutput: Boolean, temperature: Double): String {
         if (apiKey.isBlank()) throw AiException("Add your Gemini API key in AI settings first.", AiException.Kind.NO_KEY)
         val body = buildJsonObject {
             put("contents", buildJsonArray {

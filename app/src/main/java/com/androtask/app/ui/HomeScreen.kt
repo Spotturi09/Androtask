@@ -210,15 +210,14 @@ fun HomeScreen(vm: ResumeViewModel, onOpen: (String) -> Unit, onPreview: (String
         }
     }
     if (showAiSettings) AiSettingsDialog(
-        vm.aiSettings,
+        vm.aiSettings, vm.creditStore,
         onDismiss = { showAiSettings = false; pickAfterSettings = false },
         onSaved = { if (pickAfterSettings && vm.aiSettings.configured) importAiLauncher.launch(ImportMimeTypes) },
     )
     busy?.let { AiBusyDialog(it) }
     aiError?.let { e ->
         AiErrorDialog(e.message ?: "Unknown error", onDismiss = { aiError = null },
-            onOpenSettings = if (e.kind in setOf(com.androtask.app.ai.AiException.Kind.NO_KEY,
-                    com.androtask.app.ai.AiException.Kind.BAD_KEY, com.androtask.app.ai.AiException.Kind.BAD_MODEL)) ({ showAiSettings = true }) else null)
+            onOpenSettings = if (e.fixInSettings) ({ showAiSettings = true }) else null)
     }
     restorePlan?.let { plan ->
         val names = plan.conflicts.take(3).joinToString(", ") { "\"${it.title}\"" } +

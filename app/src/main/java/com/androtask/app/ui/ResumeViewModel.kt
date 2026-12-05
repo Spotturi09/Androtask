@@ -7,7 +7,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.androtask.app.ai.AiException
+import com.androtask.app.ai.AiMode
 import com.androtask.app.ai.AiSettings
+import com.androtask.app.billing.CreditStore
 import com.androtask.app.ai.ResumeAi
 import com.androtask.app.data.ResumeRepository
 import com.androtask.app.data.RestoreMode
@@ -38,6 +40,19 @@ fun pdfFileName(resume: Resume): String {
 class ResumeViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = ResumeRepository(File(app.filesDir, "resumes"))
     val aiSettings = AiSettings(app)
+
+    /** AI Pro credit packs (Google Play). Connects on first use so start-up doesn't pay for it. */
+    private val store = lazy { CreditStore(app, aiSettings.credits) }
+    val creditStore: CreditStore by store
+
+    /** Opens the store early when AI Pro is in use, to finish any purchase that wasn't counted yet. */
+    fun connectStoreIfPro() {
+        if (aiSettings.mode == AiMode.PRO && aiSettings.proAvailable) creditStore.connect()
+    }
+
+    override fun onCleared() {
+        if (store.isInitialized()) creditStore.close()
+    }
 
     private val _resumes = MutableStateFlow<List<Resume>>(emptyList())
     val resumes: StateFlow<List<Resume>> = _resumes.asStateFlow()
@@ -254,7 +269,7 @@ class ResumeViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Gemini AI ----------------------------------------------------------------------
 
-    private fun ai() = ResumeAi(aiSettings.client())
+    private fun ai() = ResumeAi(aiSettings.backend())
 
     private fun <T> aiFailure(e: Throwable): Result<T> =
         Result.failure(if (e is AiException) e else AiException("Something went wrong: ${e.message}", AiException.Kind.BAD_RESPONSE, e))
